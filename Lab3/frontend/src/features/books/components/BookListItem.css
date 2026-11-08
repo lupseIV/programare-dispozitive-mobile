@@ -5,3 +5,18 @@
 .book-list-item__genre {
     font-size: 0.75rem;
 }
+
+.book-list-item__thumb {
+    --border-radius: 6px;
+    width: 44px;
+    height: 56px;
+}
+
+.book-list-item__thumb img {
+    object-fit: cover;
+}
+
+.book-list-item__pin {
+    margin-left: 6px;
+    vertical-align: -2px;
+}

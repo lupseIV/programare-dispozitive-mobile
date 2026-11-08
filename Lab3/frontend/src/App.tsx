@@ -21,7 +21,12 @@ import '@ionic/react/css/palettes/dark.system.css';
 /* Theme variables */
 import './theme/variables.css';
 
-setupIonicReact();
+/* map tiles, marker icons */
+import './components/map/leafletSetup';
+import { pageTransition } from './theme/animations';
+
+// replace Ionic's default page transition with our own
+setupIonicReact({ navAnimation: pageTransition });
 
 const App: React.FC = () => (
     <Provider store={store}>

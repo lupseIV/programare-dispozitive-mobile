@@ -1,18 +1,18 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     InfiniteScrollCustomEvent, IonButton, IonContent, IonFab, IonFabButton, IonIcon, IonInfiniteScroll,
     IonInfiniteScrollContent, IonItem, IonLabel, IonList, IonPage, IonRefresher, IonRefresherContent,
     IonSearchbar, IonSegment, IonSegmentButton, IonSelect, IonSelectOption, IonSpinner, IonToast, IonToolbar,
-    RefresherEventDetail,
+    RefresherEventDetail, useIonRouter,
 } from '@ionic/react';
-import { add, cloudUploadOutline, logOutOutline } from 'ionicons/icons';
+import { add, cloudUploadOutline, logOutOutline, mapOutline } from 'ionicons/icons';
 import {
-    BookListItem, fetchBooks, fetchGenres, ReadFilter, selectGenres, selectPendingCount, selectVisibleBooks,
+    BookListItem, BookMap, fetchBooks, fetchGenres, ReadFilter, selectGenres, selectPendingCount, selectVisibleBooks,
     setFilters, syncPending,
 } from '../features/books';
 import { logout } from '../features/auth';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
-import { notify } from '../store/slices/liveSlice';
+import { notify, notifyProblem } from '../store/slices/liveSlice';
 import { errorMessage } from '../utils/errorMessage';
 import PageHeader from '../components/layout/PageHeader';
 import ConnectionBadge from '../components/common/ConnectionBadge';
@@ -24,8 +24,10 @@ const BooksPage: React.FC = () => {
     const genres = useAppSelector(selectGenres);
     const pendingCount = useAppSelector(selectPendingCount);
     const { filters, loading, error, hasMore, total, fromCache, syncing } = useAppSelector(s => s.books);
-    const { online, connected, notice } = useAppSelector(s => s.live);
+    const { online, connected, notice, problem } = useAppSelector(s => s.live);
     const username = useAppSelector(s => s.auth.user?.username);
+    const [showMap, setShowMap] = useState(false);
+    const router = useIonRouter();
 
     // (re)load the first page whenever the search / filters change
     useEffect(() => {
@@ -65,6 +67,9 @@ const BooksPage: React.FC = () => {
                 title={username ? `${username}'s books` : 'My Books'}
                 end={<>
                     <ConnectionBadge />
+                    <IonButton aria-label="Map of the books" onClick={() => setShowMap(true)}>
+                        <IonIcon slot="icon-only" icon={mapOutline} />
+                    </IonButton>
                     <IonButton aria-label="Log out" onClick={() => dispatch(logout())}>
                         <IonIcon slot="icon-only" icon={logOutOutline} />
                     </IonButton>
@@ -126,7 +131,7 @@ const BooksPage: React.FC = () => {
                 {error && <p className="books-page__error">{errorMessage(error)}</p>}
 
                 <IonList>
-                    {books.map(book => <BookListItem key={book.id} book={book} />)}
+                    {books.map((book, i) => <BookListItem key={book.id} book={book} index={i % 10} />)}
                 </IonList>
 
                 {loading && books.length === 0 && <div className="books-page__empty"><IonSpinner /></div>}
@@ -147,12 +152,31 @@ const BooksPage: React.FC = () => {
                     </IonFabButton>
                 </IonFab>
 
+                <BookMap
+                    isOpen={showMap}
+                    title="Books on the map"
+                    books={books}
+                    onClose={() => setShowMap(false)}
+                    onSelect={book => {
+                        setShowMap(false);
+                        router.push(`/books/${book.id}`);
+                    }}
+                />
+
                 <IonToast
                     isOpen={!!notice}
                     message={notice}
                     duration={2500}
                     position="top"
                     onDidDismiss={() => dispatch(notify(undefined))}
+                />
+                <IonToast
+                    isOpen={!!problem}
+                    message={problem}
+                    color="danger"
+                    position="bottom"
+                    buttons={[{ text: 'OK', role: 'cancel' }]}
+                    onDidDismiss={() => dispatch(notifyProblem(undefined))}
                 />
             </IonContent>
         </IonPage>

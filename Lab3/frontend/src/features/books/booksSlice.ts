@@ -1,10 +1,12 @@
-import { createAsyncThunk, createSelector, createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { createAsyncThunk, createSelector, createSlice, Dispatch, PayloadAction } from '@reduxjs/toolkit';
 import type { RootState } from '../../store';
 import { ApiError, http } from '../../services/http';
 import { loadCache, loadPending } from '../../services/offlineStorage';
+import { deletePhoto, readPhotoBase64 } from '../../services/photoStorage';
 import { loadSession } from '../../services/session';
 import { authenticate, logout, sessionExpired } from '../auth';
-import { eventReceived } from '../../store/slices/liveSlice';
+import { eventReceived, notifyProblem } from '../../store/slices/liveSlice';
+import { errorMessage } from '../../utils/errorMessage';
 import { Book, BookFilters, BookPage, isLocalId, matchesFilters } from './book.types';
 
 export const PAGE_SIZE = 10;
@@ -60,8 +62,39 @@ const isOffline = () => typeof navigator !== 'undefined' && !navigator.onLine;
 // server-owned fields (and client-only ones) are not part of the request body
 const toPayload = (b: Book) => ({
     title: b.title, author: b.author, genre: b.genre, year: b.year, pages: b.pages,
-    read: b.read, rating: b.rating, notes: b.notes, version: b.version,
+    read: b.read, rating: b.rating, notes: b.notes, lat: b.lat ?? null, lng: b.lng ?? null, version: b.version,
 });
+
+// ---------- photos ----------
+
+/**
+ * Uploads the photo taken on this device for a book the server already knows (`saved` is the
+ * server's answer to the create / update). When the server cannot be reached the book is queued
+ * again as an update that still carries `photoPending`, so the next sync retries the upload.
+ */
+async function uploadPendingPhoto(local: Book, saved: Book, dispatch: Dispatch): Promise<{ book: Book; queued: boolean }> {
+    if (!local.photoPending || !local.photo) return { book: saved, queued: false };
+
+    const data = await readPhotoBase64(local.photo);
+    if (!data) {
+        dispatch(notifyProblem(`Photo of "${saved.title}" was not uploaded: the file is no longer on this device`));
+        return { book: saved, queued: false };
+    }
+
+    try {
+        const book = await http<Book>(`/books/${saved.id}/photo`, { method: 'PUT', body: { name: local.photo, data } });
+        return { book, queued: false };
+    } catch (e) {
+        if (!(e instanceof ApiError && e.retryable)) {
+            // rejected (e.g. not an image): keep the book, drop the photo instead of failing the whole save
+            dispatch(notifyProblem(`Photo of "${saved.title}" was not uploaded: ${errorMessage(e)}`));
+            return { book: saved, queued: false };
+        }
+        const retry: Book = { ...saved, photo: local.photo, photoPending: true };
+        dispatch(booksSlice.actions.enqueue({ key: `update:${saved.id}`, type: 'update', book: retry }));
+        return { book: retry, queued: true };
+    }
+}
 
 function listQuery(filters: BookFilters, page: number) {
     const p = new URLSearchParams({ page: String(page), size: String(PAGE_SIZE) });
@@ -123,8 +156,10 @@ export const saveBook = createAsyncThunk<boolean, Book>('books/save', async (boo
         const saved = isNew
             ? await http<Book>('/books', { method: 'POST', body: toPayload(book) })
             : await http<Book>(`/books/${book.id}`, { method: 'PUT', body: toPayload(book) });
-        dispatch(booksSlice.actions.serverSaved(saved));
-        return false;
+        // the book exists on the server from here on: an upload problem queues only a photo retry, never the book again
+        const withPhoto = await uploadPendingPhoto(book, saved, dispatch);
+        dispatch(booksSlice.actions.serverSaved(withPhoto.book));
+        return withPhoto.queued;
     } catch (e) {
         if (e instanceof ApiError && e.retryable) return queue();
         throw e;
@@ -133,12 +168,16 @@ export const saveBook = createAsyncThunk<boolean, Book>('books/save', async (boo
 
 /** resolves to true when the delete was only stored locally */
 export const removeBook = createAsyncThunk<boolean, Book>('books/remove', async (book, { dispatch }) => {
+    // the server removes its copy of the photo when the delete reaches it
+    const dropLocalPhoto = () => void deletePhoto(book.photo);
     if (isLocalId(book.id)) {
         dispatch(booksSlice.actions.dropOp(`create:${book.id}`));
+        dropLocalPhoto();
         return false;
     }
     const queue = () => {
         dispatch(booksSlice.actions.enqueue({ key: `delete:${book.id}`, type: 'delete', book }));
+        dropLocalPhoto();
         return true;
     };
     if (isOffline()) return queue();
@@ -149,6 +188,7 @@ export const removeBook = createAsyncThunk<boolean, Book>('books/remove', async 
         if (!(e instanceof ApiError && e.status === 404)) throw e;
     }
     dispatch(booksSlice.actions.serverDeleted(book.id!));
+    dropLocalPhoto();
     return false;
 });
 
@@ -157,13 +197,14 @@ export interface SyncResult {
     dropped: number; // rejected by the server (e.g. invalid data)
 }
 
-type Dispatch = (action: ReturnType<typeof booksSlice.actions.created | typeof booksSlice.actions.deleted>) => unknown;
-
 async function sendOp(op: PendingOp, dispatch: Dispatch) {
     const { book } = op;
     if (op.type === 'create') {
         const saved = await http<Book>('/books', { method: 'POST', body: toPayload(book) });
+        // the create is done: remove it from the queue before the upload, which may queue a retry of its own
         dispatch(booksSlice.actions.created({ key: op.key, book: saved }));
+        const withPhoto = await uploadPendingPhoto(book, saved, dispatch);
+        dispatch(booksSlice.actions.serverSaved(withPhoto.book));
     } else if (op.type === 'update') {
         let saved: Book;
         try {
@@ -174,6 +215,8 @@ async function sendOp(op: PendingOp, dispatch: Dispatch) {
             saved = await http<Book>(`/books/${book.id}`, { method: 'PUT', body: { ...toPayload(book), version: 0 } });
         }
         dispatch(booksSlice.actions.created({ key: op.key, book: saved }));
+        const withPhoto = await uploadPendingPhoto(book, saved, dispatch);
+        dispatch(booksSlice.actions.serverSaved(withPhoto.book));
     } else {
         try {
             await http<void>(`/books/${book.id}`, { method: 'DELETE' });

@@ -1,18 +1,23 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type API struct {
-	store *Store
-	hub   *Hub
+	store      *Store
+	hub        *Hub
+	uploadsDir string // photos are stored here and served at /uploads/<name>
 }
 
 func (a *API) listBooks(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +75,7 @@ func (a *API) createBook(w http.ResponseWriter, r *http.Request) {
 	if !decodeAndValidate(w, r, &in) {
 		return
 	}
+	in.Photo = "" // set only through PUT /api/books/{id}/photo
 	b, err := a.store.Create(userFrom(r).ID, &in)
 	if err != nil {
 		serverError(w, err)
@@ -118,8 +124,81 @@ func (a *API) deleteBook(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	a.removePhotoFile(b.Photo)
 	a.hub.Notify(userFrom(r).ID, "deleted", b)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// photo names are chosen by the client (a random UUID) so the copy on the device and the
+// uploaded copy share one name; the strict pattern also rules out paths like "../main.go"
+var photoName = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$`)
+
+const maxPhotoBytes = 8 << 20
+
+// uploadPhoto stores the photo of a book: PUT /api/books/{id}/photo {"name": "<uuid>.jpg", "data": "<base64>"}
+func (a *API) uploadPhoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+		Data string `json:"data"`
+	}
+	// base64 is ~4/3 of the binary size
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPhotoBytes*4/3+1024)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if !photoName.MatchString(in.Name) {
+		writeError(w, http.StatusBadRequest, "invalid photo name")
+		return
+	}
+	// accept a data URL too ("data:image/jpeg;base64,....")
+	if i := strings.Index(in.Data, ","); strings.HasPrefix(in.Data, "data:") && i >= 0 {
+		in.Data = in.Data[i+1:]
+	}
+	img, err := base64.StdEncoding.DecodeString(in.Data)
+	if err != nil || len(img) == 0 {
+		writeError(w, http.StatusBadRequest, "data must be a base64 encoded image")
+		return
+	}
+	if ct := http.DetectContentType(img); !strings.HasPrefix(ct, "image/") {
+		writeError(w, http.StatusBadRequest, "data is not an image ("+ct+")")
+		return
+	}
+
+	user := userFrom(r).ID
+	if _, err := a.store.Get(user, id); errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "book not found")
+		return
+	} else if err != nil {
+		serverError(w, err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(a.uploadsDir, in.Name), img, 0o644); err != nil {
+		serverError(w, err)
+		return
+	}
+	b, previous, err := a.store.SetPhoto(user, id, in.Name)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if previous != in.Name {
+		a.removePhotoFile(previous)
+	}
+	a.hub.Notify(user, "updated", b)
+	writeJSON(w, http.StatusOK, b)
+}
+
+func (a *API) removePhotoFile(name string) {
+	if name == "" || !photoName.MatchString(name) {
+		return
+	}
+	if err := os.Remove(filepath.Join(a.uploadsDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("remove photo %s: %v", name, err)
+	}
 }
 
 // ---------- helpers ----------
@@ -150,6 +229,11 @@ func decodeAndValidate(w http.ResponseWriter, r *http.Request, b *Book) bool {
 	}
 	if b.Rating < 0 || b.Rating > 5 {
 		errs["rating"] = "rating must be between 0 and 5"
+	}
+	if (b.Lat == nil) != (b.Lng == nil) {
+		errs["location"] = "lat and lng must be set together"
+	} else if b.Lat != nil && (*b.Lat < -90 || *b.Lat > 90 || *b.Lng < -180 || *b.Lng > 180) {
+		errs["location"] = "location is out of range"
 	}
 	if len(errs) > 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "validation failed", "fields": errs})

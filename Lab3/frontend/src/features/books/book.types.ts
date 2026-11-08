@@ -8,11 +8,18 @@ export interface Book {
     read: boolean;
     rating: number; // 0..5
     notes: string;
+    /** file name of the photo ('' = none); the same name is used on the device and on the server */
+    photo?: string;
+    /** where the book is located, null when not set */
+    lat?: number | null;
+    lng?: number | null;
     createdAt?: string;
     updatedAt?: string;
     version?: number;
     /** client-only: this book has changes that were not sent to the server yet */
     pendingSync?: boolean;
+    /** client-only: the photo is saved on this device but not uploaded yet */
+    photoPending?: boolean;
 }
 
 export interface BookEvent {
@@ -44,7 +51,13 @@ export const emptyBook = (): Book => ({
     read: false,
     rating: 0,
     notes: '',
+    photo: '',
+    lat: null,
+    lng: null,
 });
+
+export const hasLocation = (b: Book): b is Book & { lat: number; lng: number } =>
+    typeof b.lat === 'number' && typeof b.lng === 'number';
 
 /** books created while offline get a negative temporary id until the server assigns a real one */
 export const isLocalId = (id?: number) => id !== undefined && id < 0;

@@ -11,6 +11,7 @@ func main() {
 	addr := flag.String("addr", ":3000", "HTTP listen address")
 	dbPath := flag.String("db", "books.db", "SQLite database file")
 	usersFile := flag.String("users", "users.json", "JSON file with the users to create on start")
+	uploads := flag.String("uploads", "uploads", "directory for uploaded book photos")
 	simulate := flag.Bool("simulate", false, "periodically change data on the server to demo websocket notifications")
 	flag.Parse()
 
@@ -36,7 +37,11 @@ func main() {
 	hub := NewHub()
 	go hub.Run()
 
-	api := &API{store: store, hub: hub}
+	if err := os.MkdirAll(*uploads, 0o755); err != nil {
+		log.Fatalf("create uploads dir: %v", err)
+	}
+
+	api := &API{store: store, hub: hub, uploadsDir: *uploads}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/login", api.login)
@@ -48,6 +53,9 @@ func main() {
 	mux.HandleFunc("POST /api/books", api.requireAuth(api.createBook))
 	mux.HandleFunc("PUT /api/books/{id}", api.requireAuth(api.updateBook))
 	mux.HandleFunc("DELETE /api/books/{id}", api.requireAuth(api.deleteBook))
+	mux.HandleFunc("PUT /api/books/{id}/photo", api.requireAuth(api.uploadPhoto))
+	// <img> tags cannot send the bearer token, so photos are public; their names are random UUIDs
+	mux.Handle("GET /uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir(*uploads))))
 	mux.HandleFunc("GET /ws", api.serveWS)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})

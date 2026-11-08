@@ -5,6 +5,7 @@ interface LiveState {
     online: boolean; // device has network access (navigator.onLine)
     connected: boolean; // websocket to the server is open => the server is reachable
     notice?: string; // short message shown as a toast on the list page
+    problem?: string; // something failed in the background: own (red) toast, so live notices cannot hide it
 }
 
 const initialState: LiveState = {
@@ -29,8 +30,11 @@ const liveSlice = createSlice({
         notify(state, action: PayloadAction<string | undefined>) {
             state.notice = action.payload;
         },
+        notifyProblem(state, action: PayloadAction<string | undefined>) {
+            state.problem = action.payload;
+        },
     },
 });
 
-export const { onlineChanged, connectionChanged, eventReceived, notify } = liveSlice.actions;
+export const { onlineChanged, connectionChanged, eventReceived, notify, notifyProblem } = liveSlice.actions;
 export default liveSlice.reducer;
